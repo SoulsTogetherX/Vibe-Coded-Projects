@@ -1,0 +1,26 @@
+# Build directories
+build/
+build_static/
+build_ab/
+out/
+cmake-build-*/
+
+# CMake / compiler artifacts
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+*.o
+*.obj
+*.a
+*.exe
+*.dll
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Runtime output (user-generated configs/presets kept intentionally, ignore stray ones)
+# particlesim.cfg
+# *.json
