@@ -5,9 +5,11 @@
 #include <random>
 #include <vector>
 
+#include "core/BarnesHutTree.hpp"
 #include "core/Config.hpp"
 #include "core/ParticleSystem.hpp"
 #include "core/ParticleType.hpp"
+#include "core/Reactions.hpp"
 #include "core/RuleMatrix.hpp"
 #include "core/SpatialGrid.hpp"
 #include "core/ThreadPool.hpp"
@@ -20,8 +22,10 @@ struct SimStats {
     double updateMs = 0.0;   // wall time of the whole step()
     double forcesMs = 0.0;   // parallel force + integrate phase
     double gridMs = 0.0;     // spatial grid rebuild
+    double reactionsMs = 0.0;// reaction pass
     std::uint64_t frame = 0; // steps executed since construction
     int threads = 1;         // participating threads used this step
+    int reactions = 0;       // reactions fired this step
 };
 
 // Owns the full simulation state and drives one update step. Rendering and UI
@@ -50,6 +54,11 @@ public:
     RuleMatrix& rules() { return rules_; }
     const RuleMatrix& rules() const { return rules_; }
 
+    // Alchemy: recipes applied after each integration step.
+    ReactionSet& reactions() { return reactions_; }
+    const ReactionSet& reactions() const { return reactions_; }
+    int reactions_last_frame() const { return stats_.reactions; }
+
     const std::vector<ParticleType>& types() const { return types_; }
     std::vector<ParticleType>& types() { return types_; }
 
@@ -75,17 +84,24 @@ public:
 private:
     void ensure_pool();
     void spawn_random(int count);
+    void apply_reactions();
 
     SimConfig cfg_;
     RuleMatrix rules_;
+    ReactionSet reactions_;
     ParticleSystem particles_;
     std::vector<ParticleType> types_;
 
     SpatialGrid grid_;
+    SpatialGrid reactionGrid_;           // built over post-step positions
+    BarnesHutTree tree_;                 // used only in approximate mode
+    std::vector<float> rMaxType_;        // per-type max interaction radius
     std::unique_ptr<ThreadPool> pool_;
     unsigned pool_concurrency_ = 0;
 
     std::mt19937 rng_{1337};
+    std::mt19937 reactionRng_{9001};     // deterministic per-step reaction rolls
+    std::vector<std::uint8_t> consumed_;  // reaction scratch
 
     // Two-phase scratch buffers (reused across steps to avoid allocations).
     // The r* buffers hold the current state reordered into cell-sorted order so
@@ -95,10 +111,6 @@ private:
     std::vector<std::int32_t> rType_;
     std::vector<float> nextPosX_, nextPosY_, nextVelX_, nextVelY_;
     std::vector<std::uint8_t> alive_;
-
-    // Approximate-mode per-cell, per-type force aggregates: index = cell*T + t.
-    std::vector<float> aggX_, aggY_;   // summed positions
-    std::vector<int> aggN_;            // particle counts
 
     SimStats stats_;
 };

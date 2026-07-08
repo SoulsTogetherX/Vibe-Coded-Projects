@@ -28,6 +28,7 @@ std::string serialize_config(const SimConfig& cfg, const RuleMatrix& rules) {
     os << "beta " << cfg.beta << "\n";
     os << "maxSpeed " << cfg.maxSpeed << "\n";
     os << "approximate " << (cfg.approximate ? 1 : 0) << "\n";
+    os << "theta " << cfg.theta << "\n";
     os << "threads " << cfg.threads << "\n";
     os << "seed " << cfg.seed << "\n";
     os << "minRuleRadius " << cfg.minRuleRadius << "\n";
@@ -72,6 +73,7 @@ bool parse_config(const std::string& text, SimConfig& outCfg, RuleMatrix& outRul
         else if (key == "beta")        ls >> outCfg.beta;
         else if (key == "maxSpeed")    ls >> outCfg.maxSpeed;
         else if (key == "approximate") { int a = 0; ls >> a; outCfg.approximate = (a != 0); }
+        else if (key == "theta")       ls >> outCfg.theta;
         else if (key == "threads")     ls >> outCfg.threads;
         else if (key == "seed")        ls >> outCfg.seed;
         else if (key == "minRuleRadius") ls >> outCfg.minRuleRadius;

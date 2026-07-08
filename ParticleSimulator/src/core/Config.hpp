@@ -25,12 +25,15 @@ struct SimConfig {
     float beta = 0.30f;       // repulsion-zone fraction of each pair's radius
     float maxSpeed = 400.0f;  // velocity magnitude clamp (world units/sec)
 
-    // Approximate force mode: neighbouring cells are summarised by per-type
-    // centroid+count aggregates instead of iterating every particle. Trades a
-    // little accuracy for a large speedup in dense/clustered scenes. The
-    // particle's own cell is still evaluated exactly so the short-range
-    // repulsion (which keeps the sim stable) is preserved.
+    // Approximate force mode: a Barnes-Hut quadtree summarises distant clusters
+    // by their per-type centre of mass instead of iterating every particle.
+    // Trades a little accuracy for a large speedup in dense/clustered scenes;
+    // nearby particles are still evaluated exactly.
     bool approximate = false;
+    // Barnes-Hut opening angle. 0 = fully exact (slow); larger = more
+    // aggregation / faster / less accurate. ~1.0 balances speed and fidelity;
+    // push toward 1.5-2.0 for maximum speed in very dense scenes.
+    float theta = 1.0f;
 
     unsigned threads = 0;     // 0 = auto (hardware_concurrency)
     std::uint32_t seed = 1337;

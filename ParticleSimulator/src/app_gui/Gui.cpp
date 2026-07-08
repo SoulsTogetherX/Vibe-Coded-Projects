@@ -163,6 +163,115 @@ void draw_rule_editor(Simulation& sim) {
     }
 }
 
+// A compact type picker (small combo) for reaction reactant/product slots.
+void small_type_combo(int& value, const std::vector<ParticleType>& types) {
+    const int n = static_cast<int>(types.size());
+    value = std::clamp(value, 0, std::max(0, n - 1));
+    ImGui::SetNextItemWidth(70.0f);
+    const std::string preview = n > 0 ? types[value].name : std::string("-");
+    if (ImGui::BeginCombo("##t", preview.c_str(), ImGuiComboFlags_NoArrowButton)) {
+        for (int i = 0; i < n; ++i) {
+            ImGui::PushStyleColor(ImGuiCol_Text, type_color(types[i]));
+            if (ImGui::Selectable(types[i].name.c_str(), i == value)) value = i;
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndCombo();
+    }
+}
+
+// One editable list of type slots (reactants or products) with add/remove.
+// `minCount` is the fewest slots allowed (1 for inputs, 0 for outputs so a
+// recipe can annihilate its reactants).
+void draw_slot_list(const char* id, std::vector<int>& slots,
+                    const std::vector<ParticleType>& types, int minCount) {
+    ImGui::PushID(id);
+    for (std::size_t k = 0; k < slots.size(); ++k) {
+        ImGui::PushID(static_cast<int>(k));
+        small_type_combo(slots[k], types);
+        ImGui::SameLine(0, 2);
+        ImGui::PopID();
+    }
+    if (ImGui::SmallButton("+")) slots.push_back(0);
+    if (static_cast<int>(slots.size()) > minCount) {
+        ImGui::SameLine(0, 2);
+        if (ImGui::SmallButton("-") && !slots.empty()) slots.pop_back();
+    }
+    ImGui::PopID();
+}
+
+// The alchemy recipe editor.
+void draw_reactions(Simulation& sim, UiState& ui) {
+    ReactionSet& rs = sim.reactions();
+    const auto& types = sim.types();
+    const SimConfig& cfg = sim.config();
+
+    ImGui::TextDisabled("A recipe consumes its inputs (in proximity) and spawns");
+    ImGui::TextDisabled("its outputs. 1 input = decay; 0 outputs = annihilation.");
+    ImGui::Text("Reactions this frame: %d", sim.reactions_last_frame());
+
+    // Built-in reaction presets + randomiser.
+    const char* rnames[] = {"None", "Fusion", "Decay chain", "Predator-prey", "Annihilation"};
+    ImGui::SetNextItemWidth(150.0f);
+    ImGui::Combo("Preset##rx", &ui.reactionPresetIndex, rnames, 5);
+    ImGui::SameLine();
+    if (ImGui::Button("Apply##rx")) {
+        apply_reaction_preset(static_cast<ReactionPreset>(ui.reactionPresetIndex),
+                              rs, cfg.typeCount, cfg.seed);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Randomize##rx")) {
+        randomize_reactions(rs, cfg.typeCount, cfg.seed ^ 0x9e3779b9u,
+                            std::max(2, cfg.typeCount));
+    }
+
+    int toDelete = -1;
+    for (std::size_t r = 0; r < rs.items.size(); ++r) {
+        Reaction& rx = rs.items[r];
+        ImGui::PushID(static_cast<int>(r));
+        ImGui::Separator();
+        ImGui::Checkbox("##en", &rx.enabled);
+        ImGui::SameLine();
+        ImGui::TextUnformatted(rx.is_decay() ? "decay" : "react");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Delete")) toDelete = static_cast<int>(r);
+
+        ImGui::TextUnformatted("in:");
+        ImGui::SameLine();
+        draw_slot_list("in", rx.inputs, types, 1);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("->");
+        ImGui::SameLine();
+        draw_slot_list("out", rx.outputs, types, 0);
+
+        const float lw = label_col({"Radius", "Chance", "Energy bias"});
+        if (!rx.is_decay())
+            edit_float("Radius", &rx.radius, 1.0f, 200.0f, 25.0f, "%.0f", lw);
+        edit_float("Chance", &rx.chance, 0.0f, 1.0f, 0.5f, "%.3f", lw);
+        edit_float("Energy bias", &rx.energyBias, -4.0f, 4.0f, 0.0f, "%.2f", lw);
+        ImGui::PopID();
+    }
+    if (toDelete >= 0) rs.items.erase(rs.items.begin() + toDelete);
+
+    ImGui::Separator();
+    if (ImGui::Button("+ Add reaction")) {
+        Reaction rx;
+        rx.inputs = {0, 1};
+        rx.outputs = {0};
+        rs.items.push_back(rx);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("+ Add decay")) {
+        Reaction rx;
+        rx.inputs = {0};
+        rx.outputs = {1};
+        rs.items.push_back(rx);
+    }
+    if (!rs.items.empty()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Clear all")) rs.items.clear();
+    }
+}
+
 // Editable colour/name/size list for each particle type.
 void draw_type_editor(Simulation& sim) {
     auto& types = sim.types();
@@ -249,7 +358,8 @@ void draw_gui(Simulation& sim, UiState& ui, float fps, double frameMs) {
 
             if (ImGui::Button("Export .json")) {
                 const bool ok = save_preset_file(ui.presetPath, ui.presetName,
-                                                 sim.config(), sim.rules(), sim.types());
+                                                 sim.config(), sim.rules(), sim.types(),
+                                                 sim.reactions());
                 ui.status = ok ? "Exported preset to " + ui.presetPath
                                : "Export FAILED: " + ui.presetPath;
             }
@@ -261,6 +371,7 @@ void draw_gui(Simulation& sim, UiState& ui, float fps, double frameMs) {
                     sim.set_config(pd.cfg);
                     sim.rules() = pd.rules;
                     sim.types() = pd.types;
+                    sim.reactions() = pd.reactions;
                     cfg = sim.config();
                     ui.presetName = pd.name;
                     ui.status = "Imported preset '" + pd.name + "'";
@@ -279,6 +390,11 @@ void draw_gui(Simulation& sim, UiState& ui, float fps, double frameMs) {
         }
     }
 
+    // --- alchemy / reactions ----------------------------------------------
+    if (ImGui::CollapsingHeader("Reactions (Alchemy)")) {
+        draw_reactions(sim, ui);
+    }
+
     // --- physics tuning ----------------------------------------------------
     if (ImGui::CollapsingHeader("Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
         const float lw = label_col({"Time scale", "Friction", "Force scale",
@@ -290,10 +406,12 @@ void draw_gui(Simulation& sim, UiState& ui, float fps, double frameMs) {
         cfgChanged |= edit_float("Max speed", &cfg.maxSpeed, 10.0f, 2000.0f, defaults.maxSpeed, "%.0f", lw);
         cfgChanged |= edit_float("dt", &cfg.dt, 0.001f, 0.05f, defaults.dt, "%.4f", lw);
 
-        if (ImGui::Checkbox("Approximate forces (faster in dense scenes)", &cfg.approximate))
+        if (ImGui::Checkbox("Approximate forces (Barnes-Hut, faster in dense scenes)", &cfg.approximate))
             cfgChanged = true;
-        if (cfg.approximate)
-            ImGui::TextDisabled("Neighbour cells summarised by centroids; own cell exact.");
+        if (cfg.approximate) {
+            cfgChanged |= edit_float("Accuracy (theta)", &cfg.theta, 0.2f, 2.5f, 1.0f, "%.2f", lw);
+            ImGui::TextDisabled("Lower theta = more accurate; higher = faster.");
+        }
     }
 
     // --- world / particle settings -----------------------------------------
@@ -345,8 +463,13 @@ void draw_gui(Simulation& sim, UiState& ui, float fps, double frameMs) {
 
     // --- rendering ---------------------------------------------------------
     if (ImGui::CollapsingHeader("Rendering")) {
-        edit_float("Particle size", &ui.sizeScale, 0.2f, 6.0f, 1.6f, "%.2f",
-                   label_col({"Particle size"}));
+        const float lw = label_col({"Particle size", "UI scale"});
+        edit_float("Particle size", &ui.sizeScale, 0.2f, 6.0f, 1.6f, "%.2f", lw);
+        edit_float("UI scale", &ui.uiScale, 0.5f, 3.0f, 1.0f, "%.2f", lw);
+        ImGui::Text("Zoom: %.2fx", ui.camera.zoom);
+        ImGui::SameLine();
+        if (ImGui::Button("Reset view (F)")) ui.resetView = true;
+        ImGui::TextDisabled("Scroll: zoom view   Ctrl+scroll: zoom UI   Middle-drag: pan");
     }
 
     // --- full config save / load (text) ------------------------------------
@@ -407,6 +530,7 @@ void draw_gui(Simulation& sim, UiState& ui, float fps, double frameMs) {
         ImGui::Text("Update     : %.2f ms", s.updateMs);
         ImGui::Text("  grid     : %.2f ms", s.gridMs);
         ImGui::Text("  forces   : %.2f ms", s.forcesMs);
+        ImGui::Text("  reactions: %.2f ms (%d)", s.reactionsMs, s.reactions);
         ImGui::Text("Frame #    : %llu", static_cast<unsigned long long>(s.frame));
         ImGui::Text("Boundary   : %s", to_string(sim.config().boundary));
         ImGui::Text("Force mode : %s", sim.config().approximate ? "approximate" : "exact");

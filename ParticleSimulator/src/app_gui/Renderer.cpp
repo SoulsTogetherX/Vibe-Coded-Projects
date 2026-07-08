@@ -12,7 +12,8 @@ layout(location = 1) in vec2 aPos;      // instance world position
 layout(location = 2) in vec3 aColor;    // instance colour
 layout(location = 3) in float aSize;    // instance world radius
 
-uniform vec2 uWorld;       // world width, height
+uniform vec2 uScale;       // world -> NDC scale (from camera)
+uniform vec2 uOffset;      // world -> NDC offset (from camera)
 uniform float uSizeScale;  // draw-radius multiplier
 
 out vec2 vCorner;
@@ -21,10 +22,9 @@ out vec3 vColor;
 void main() {
     vCorner = aCorner;
     vColor = aColor;
+    // Corner is added in world units, so particles scale with zoom.
     vec2 world = aPos + aCorner * (aSize * uSizeScale);
-    // World origin is top-left, y grows downward (matches mouse coords).
-    vec2 ndc = vec2((world.x / uWorld.x) * 2.0 - 1.0,
-                    1.0 - (world.y / uWorld.y) * 2.0);
+    vec2 ndc = world * uScale + uOffset;
     gl_Position = vec4(ndc, 0.0, 1.0);
 }
 )";
@@ -81,7 +81,8 @@ bool Renderer::compile_program() {
         error_ = log;
         return false;
     }
-    uWorld_ = glGetUniformLocation(prog_, "uWorld");
+    uScale_ = glGetUniformLocation(prog_, "uScale");
+    uOffset_ = glGetUniformLocation(prog_, "uOffset");
     uSizeScale_ = glGetUniformLocation(prog_, "uSizeScale");
     return true;
 }
@@ -136,6 +137,8 @@ void Renderer::shutdown() {
 }
 
 void Renderer::set_viewport(int fbWidth, int fbHeight) {
+    fbWidth_ = fbWidth > 0 ? fbWidth : 1;
+    fbHeight_ = fbHeight > 0 ? fbHeight : 1;
     glViewport(0, 0, fbWidth, fbHeight);
 }
 
@@ -146,7 +149,7 @@ void Renderer::clear(float r, float g, float b) {
 
 void Renderer::draw_particles(const ParticleSystem& ps,
                               const std::vector<ParticleType>& types,
-                              Vec2 world, float sizeScale) {
+                              const Camera& cam, Vec2 world, float sizeScale) {
     const int n = ps.size();
     if (n == 0 || types.empty()) return;
 
@@ -177,8 +180,13 @@ void Renderer::draw_particles(const ParticleSystem& ps,
         glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, instance_.data());
     }
 
+    float scale[2], offset[2];
+    cam_scale_offset(cam, static_cast<float>(fbWidth_), static_cast<float>(fbHeight_),
+                     world.x, world.y, scale, offset);
+
     glUseProgram(prog_);
-    glUniform2f(uWorld_, world.x, world.y);
+    glUniform2f(uScale_, scale[0], scale[1]);
+    glUniform2f(uOffset_, offset[0], offset[1]);
     glUniform1f(uSizeScale_, sizeScale);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
 

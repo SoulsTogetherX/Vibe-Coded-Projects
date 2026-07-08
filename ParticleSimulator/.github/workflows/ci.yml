@@ -1,0 +1,88 @@
+# Continuous integration for the Particle Simulator.
+#
+# NOTE: GitHub Actions only runs workflows found under `.github/workflows/` at
+# the REPOSITORY ROOT. If ParticleSimulator is a subdirectory of a larger repo,
+# move (or symlink) this file to <repo-root>/.github/workflows/ and set a
+# `working-directory:` (or `cd ParticleSimulator`) on the build steps.
+#
+# Jobs:
+#   * windows-msys2  -- native build (core+tests+headless+GUI) + unit tests
+#   * linux-asan-ubsan -- core built with AddressSanitizer + UBSan, tests run
+#   * linux-tsan     -- threaded core built with ThreadSanitizer, tests run
+# Sanitizers run on Linux because the MinGW/UCRT64 toolchain ships no sanitizer
+# runtimes; the simulation core is portable C++ so it builds and runs there.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-msys2:
+    name: Windows (MSYS2 UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: 'msys2 {0}'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-glfw
+            mingw-w64-ucrt-x86_64-glew
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS_BUILD_APP=ON
+      - name: Build
+        run: cmake --build build
+      - name: Unit tests
+        run: ./build/ps_tests.exe
+      - name: Headless smoke (exact + Barnes-Hut)
+        run: |
+          ./build/ps_headless.exe --particles 3000 --frames 60
+          ./build/ps_headless.exe --particles 3000 --frames 60 --approx 1
+
+  linux-asan-ubsan:
+    name: Linux (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
+      - name: Configure (ASan + UBSan)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DPS_SANITIZE=address,undefined
+      - name: Build
+        run: cmake --build build
+      - name: Run tests under sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          ./build/ps_tests
+          ./build/ps_headless --particles 4000 --frames 80 --approx 1 --preset clusters
+
+  linux-tsan:
+    name: Linux (ThreadSanitizer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
+      - name: Configure (TSan)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DPS_SANITIZE=thread
+      - name: Build
+        run: cmake --build build
+      - name: Run threaded workloads under TSan
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          ./build/ps_tests
+          ./build/ps_headless --particles 6000 --frames 80 --threads 8
+          ./build/ps_headless --particles 6000 --frames 80 --threads 8 --approx 1

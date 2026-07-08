@@ -19,6 +19,16 @@ option(PS_BUILD_TESTS "Build the test suite" ON)
 option(PS_BUILD_APP   "Build the GPU/GUI application (needs GLFW)" OFF)
 option(PS_STATIC      "Statically link into self-contained executables" OFF)
 
+# Sanitizer build, e.g. -DPS_SANITIZE=address, =undefined, =thread, or a
+# combination like =address,undefined. Requires a toolchain that ships the
+# sanitizer runtimes (Linux GCC/Clang; not MinGW/UCRT64). Used by CI.
+set(PS_SANITIZE "" CACHE STRING "Sanitizer(s) to enable (address / thread / undefined / combos)")
+if(PS_SANITIZE)
+  message(STATUS "Sanitizer enabled: ${PS_SANITIZE}")
+  add_compile_options(-fsanitize=${PS_SANITIZE} -fno-omit-frame-pointer -g -O1)
+  add_link_options(-fsanitize=${PS_SANITIZE})
+endif()
+
 # Warnings: strict but not fatal, to keep incremental steps unblocked.
 if(MSVC)
   add_compile_options(/W4 /permissive-)
@@ -32,6 +42,7 @@ endif()
 add_library(ps_core STATIC
   src/core/RuleMatrix.cpp
   src/core/SpatialGrid.cpp
+  src/core/BarnesHutTree.cpp
   src/core/ThreadPool.cpp
   src/core/Simulation.cpp
   src/core/Config.cpp
@@ -71,6 +82,7 @@ if(PS_BUILD_TESTS)
     tests/test_config.cpp
     tests/test_simulation.cpp
     tests/test_presetio.cpp
+    tests/test_barneshut.cpp
   )
   target_link_libraries(ps_tests PRIVATE ps_core)
   add_test(NAME ps_tests COMMAND ps_tests)

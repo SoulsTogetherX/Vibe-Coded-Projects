@@ -149,6 +149,70 @@ TEST(sim_approximate_stays_stable_and_bounded) {
     }
 }
 
+TEST(sim_reaction_transforms_types) {
+    SimConfig cfg = base_config();
+    cfg.particleCount = 0;
+    cfg.typeCount = 3;
+    Simulation sim(cfg);
+    for (int a = 0; a < 3; ++a)      // neutral rules: isolate the reaction
+        for (int b = 0; b < 3; ++b) sim.rules().set(a, b, 0.0f, 0.0f);
+
+    auto& p = sim.particles();
+    for (int i = 0; i < 50; ++i) {   // 50 adjacent A/B pairs
+        p.add({100.0f + i * 3.0f, 100.0f}, {0.0f, 0.0f}, 0);
+        p.add({101.0f + i * 3.0f, 100.0f}, {0.0f, 0.0f}, 1);
+    }
+    // A + B -> C, certain, within radius 5.
+    sim.reactions().items.push_back({{0, 1}, {2}, 5.0f, 1.0f, 0.0f, true});
+
+    sim.step();
+
+    int c0 = 0, c1 = 0, c2 = 0;
+    const auto& q = sim.particles();
+    for (int i = 0; i < q.size(); ++i) {
+        if (q.type[i] == 0) ++c0; else if (q.type[i] == 1) ++c1; else if (q.type[i] == 2) ++c2;
+    }
+    CHECK(sim.reactions_last_frame() > 0);
+    CHECK(c2 > 0);          // C produced
+    CHECK(c0 < 50);         // A consumed
+    CHECK(c1 < 50);         // B consumed
+}
+
+TEST(sim_decay_reduces_and_replaces) {
+    SimConfig cfg = base_config();
+    cfg.particleCount = 0;
+    cfg.typeCount = 2;
+    Simulation sim(cfg);
+    auto& p = sim.particles();
+    for (int i = 0; i < 100; ++i) p.add({50.0f, 50.0f + i}, {0.0f, 0.0f}, 0);
+    // Type 0 decays into a single type-1 particle, certainly.
+    sim.reactions().items.push_back({{0}, {1}, 0.0f, 1.0f, 0.0f, true});
+    sim.step();
+    const auto& q = sim.particles();
+    int c1 = 0;
+    for (int i = 0; i < q.size(); ++i) if (q.type[i] == 1) ++c1;
+    CHECK(c1 == 100);                  // all decayed to type 1
+    CHECK(sim.particle_count() == 100);
+}
+
+TEST(sim_reactions_deterministic_and_thread_invariant) {
+    auto build = [](unsigned threads) {
+        SimConfig cfg = base_config();
+        cfg.typeCount = 4;
+        cfg.threads = threads;
+        Simulation s(cfg);
+        s.reactions().items.push_back({{0, 1}, {2}, 20.0f, 0.3f, 1.0f, true});
+        s.reactions().items.push_back({{3}, {0}, 0.0f, 0.02f, 0.5f, true});
+        return s;
+    };
+    Simulation a = build(1);
+    Simulation b = build(8);
+    for (int i = 0; i < 40; ++i) { a.step(); b.step(); }
+    CHECK(a.particle_count() == b.particle_count());
+    CHECK_MSG(snapshot(a) == snapshot(b),
+              "reactions must be deterministic and thread-count invariant");
+}
+
 TEST(sim_reconfigure_type_count_keeps_running) {
     Simulation sim(base_config());
     SimConfig cfg = sim.config();

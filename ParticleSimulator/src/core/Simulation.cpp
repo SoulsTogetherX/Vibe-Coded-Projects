@@ -107,6 +107,8 @@ void Simulation::step() {
         stats_.updateMs = ms_since(tStep);
         stats_.gridMs = 0.0;
         stats_.forcesMs = 0.0;
+        stats_.reactionsMs = 0.0;
+        stats_.reactions = 0;
         return;
     }
 
@@ -150,25 +152,20 @@ void Simulation::step() {
     const int T = std::max(1, cfg_.typeCount);
     const bool approximate = cfg_.approximate;
 
-    // Approximate mode: build per-cell, per-type centroid+count aggregates so
-    // neighbouring cells can be summarised instead of iterated particle by
-    // particle. Built single-threaded (O(n)) to keep the float sums, and thus
-    // the whole step, bit-for-bit deterministic and thread-count invariant.
+    // Approximate mode: build a Barnes-Hut quadtree over the (reordered) state
+    // so distant clusters can be summarised by their per-type centre of mass.
+    // Built single-threaded and traversed read-only, keeping the whole step
+    // deterministic and thread-count invariant. Also cache each type's maximum
+    // interaction radius, used for range pruning during traversal.
     if (approximate) {
-        const int cells = grid_.num_cells();
-        aggX_.assign(static_cast<std::size_t>(cells) * T, 0.0f);
-        aggY_.assign(static_cast<std::size_t>(cells) * T, 0.0f);
-        aggN_.assign(static_cast<std::size_t>(cells) * T, 0);
-        for (int k = 0; k < n; ++k) {
-            const float x = rPosX_[k], y = rPosY_[k];
-            int t = rType_[k];
-            if (t < 0 || t >= T) t = 0;
-            const int cell = grid_.cell_index(grid_.cell_col(x), grid_.cell_row(y));
-            const std::size_t idx = static_cast<std::size_t>(cell) * T + t;
-            aggX_[idx] += x;
-            aggY_[idx] += y;
-            aggN_[idx] += 1;
+        rMaxType_.assign(T, 0.0f);
+        for (int a = 0; a < T; ++a) {
+            float m = 0.0f;
+            for (int b = 0; b < T; ++b) m = std::max(m, rules_.radius(a, b));
+            rMaxType_[a] = m;
         }
+        tree_.build(rPosX_.data(), rPosY_.data(), rType_.data(), n, T,
+                    cfg_.worldWidth, cfg_.worldHeight);
     }
 
     // Snapshot config into locals for the hot loop.
@@ -180,6 +177,7 @@ void Simulation::step() {
     const float friction = std::clamp(cfg_.friction, 0.0f, 1.0f);
     const float retain = 1.0f - friction;
     const float maxSpeed = cfg_.maxSpeed;
+    const float theta = cfg_.theta;
     const BoundaryMode boundary = cfg_.boundary;
 
 #if PS_REORDER
@@ -251,23 +249,17 @@ void Simulation::step() {
             };
 
 #if PS_REORDER
-            const int c0 = grid_.cell_col(xi);
-            const int r0 = grid_.cell_row(yi);
             if (approximate) {
-                const int myCell = grid_.cell_index(c0, r0);
-                grid_.for_neighbor_cells_indexed(c0, r0, [&](int cell, int nb, int ne) {
-                    if (cell == myCell) {
-                        for (int j = nb; j < ne; ++j) accumulate(j);  // own cell: exact
-                    } else {
-                        const std::size_t base = static_cast<std::size_t>(cell) * T;
-                        for (int t = 0; t < T; ++t) {
-                            const int cnt = aggN_[base + t];
-                            if (cnt <= 0) continue;
-                            accumulate_agg(aggX_[base + t] / cnt, aggY_[base + t] / cnt, t, cnt);
-                        }
-                    }
-                });
+                // Barnes-Hut traversal: exact for nearby leaf particles,
+                // per-type centroid approximation for distant clusters.
+                const float rMax = rMaxType_[ti];
+                if (rMax > 0.0f) {
+                    tree_.query(xi, yi, theta, rMax, wrap, ww, hh,
+                                accumulate, accumulate_agg);
+                }
             } else {
+                const int c0 = grid_.cell_col(xi);
+                const int r0 = grid_.cell_row(yi);
                 grid_.for_neighbor_cells(c0, r0, [&](int nb, int ne) {
                     for (int j = nb; j < ne; ++j) accumulate(j);
                 });
@@ -332,8 +324,156 @@ void Simulation::step() {
         particles_.type.resize(w);
     }
 
+    // Alchemy: consume/transform particles per the reaction recipes.
+    const auto tReact = std::chrono::steady_clock::now();
+    apply_reactions();
+    stats_.reactionsMs = ms_since(tReact);
+
     ++stats_.frame;
     stats_.updateMs = ms_since(tStep);
+}
+
+void Simulation::apply_reactions() {
+    stats_.reactions = 0;
+    if (!reactions_.any_enabled()) return;
+    const int n = particles_.size();
+    if (n == 0) return;
+
+    // Deterministic per-step RNG so a seeded run is reproducible and unaffected
+    // by thread count (the whole reaction pass is single-threaded).
+    reactionRng_.seed(cfg_.seed * 2654435761u +
+                      static_cast<std::uint32_t>(stats_.frame) * 40503u + 1u);
+    std::uniform_real_distribution<float> uni(0.0f, 1.0f);
+
+    const float maxSpeed = std::max(1.0f, cfg_.maxSpeed);
+    const float invMax2 = 1.0f / (maxSpeed * maxSpeed);
+    const int typeMax = std::max(0, cfg_.typeCount - 1);
+    const float ww = cfg_.worldWidth, hh = cfg_.worldHeight;
+    const bool wrap = cfg_.boundary == BoundaryMode::Wrap;
+
+    consumed_.assign(n, 0);
+    struct Spawn { Vec2 pos; Vec2 vel; int type; };
+    std::vector<Spawn> spawns;
+
+    auto speed2 = [&](int i) {
+        const float vx = particles_.velX[i], vy = particles_.velY[i];
+        return vx * vx + vy * vy;
+    };
+    // Products inherit the reactants' total momentum (split evenly) and appear
+    // at the group centroid, spread on a small ring so they don't perfectly
+    // overlap (the repulsion core then separates them).
+    auto emit = [&](const std::vector<int>& outs, Vec2 centroid, Vec2 momentum) {
+        const int P = static_cast<int>(outs.size());
+        if (P == 0) return;  // annihilation: reactants consumed, nothing spawned
+        const Vec2 vEach = momentum * (1.0f / static_cast<float>(P));
+        for (int k = 0; k < P; ++k) {
+            const float ang = (P > 1) ? (6.2831853f * k / P) : 0.0f;
+            const float off = (P > 1) ? 3.0f : 0.0f;
+            Vec2 pos{centroid.x + std::cos(ang) * off, centroid.y + std::sin(ang) * off};
+            spawns.push_back({pos, vEach, std::clamp(outs[k], 0, typeMax)});
+        }
+    };
+
+    // --- spontaneous decay (single-input recipes) --------------------------
+    for (int i = 0; i < n; ++i) {
+        if (consumed_[i]) continue;
+        const int ti = particles_.type[i];
+        for (const auto& r : reactions_.items) {
+            if (!r.enabled || !r.is_decay()) continue;
+            if (r.inputs[0] != ti) continue;
+            const float ke = speed2(i) * invMax2;
+            if (uni(reactionRng_) < reaction_probability(r, ke)) {
+                consumed_[i] = 1;
+                emit(r.outputs, {particles_.posX[i], particles_.posY[i]},
+                     {particles_.velX[i], particles_.velY[i]});
+                ++stats_.reactions;
+                break;  // one reaction per particle per frame
+            }
+        }
+    }
+
+    // --- collision reactions (multi-input recipes) -------------------------
+    const float rmax = reactions_.max_collision_radius();
+    if (rmax > 0.0f) {
+        reactionGrid_.configure(ww, hh, rmax, wrap);
+        reactionGrid_.build(particles_.posX, particles_.posY);
+
+        std::vector<int> needed;
+        std::vector<int> group;
+        for (const auto& r : reactions_.items) {
+            if (!r.enabled || r.inputs.size() < 2) continue;
+            const float r2 = r.radius * r.radius;
+            const int seedType = r.inputs[0];
+            for (int i = 0; i < n; ++i) {
+                if (consumed_[i] || particles_.type[i] != seedType) continue;
+                needed.assign(r.inputs.begin() + 1, r.inputs.end());
+                group.assign(1, i);
+                const float xi = particles_.posX[i], yi = particles_.posY[i];
+
+                reactionGrid_.for_neighbors(xi, yi, [&](int j) {
+                    if (needed.empty() || j == i || consumed_[j]) return;
+                    float dx = particles_.posX[j] - xi;
+                    float dy = particles_.posY[j] - yi;
+                    if (wrap) {
+                        if (dx >  ww * 0.5f) dx -= ww; else if (dx < -ww * 0.5f) dx += ww;
+                        if (dy >  hh * 0.5f) dy -= hh; else if (dy < -hh * 0.5f) dy += hh;
+                    }
+                    if (dx * dx + dy * dy > r2) return;
+                    const int tj = particles_.type[j];
+                    for (std::size_t m = 0; m < needed.size(); ++m) {
+                        if (needed[m] == tj) {
+                            needed.erase(needed.begin() + m);
+                            group.push_back(j);
+                            return;
+                        }
+                    }
+                });
+
+                if (!needed.empty()) continue;  // couldn't gather all reactants
+
+                float sumKe = 0.0f;
+                Vec2 centroid{0.0f, 0.0f}, momentum{0.0f, 0.0f};
+                for (int g : group) {
+                    sumKe += speed2(g);
+                    centroid.x += particles_.posX[g];
+                    centroid.y += particles_.posY[g];
+                    momentum.x += particles_.velX[g];
+                    momentum.y += particles_.velY[g];
+                }
+                const float ke = (sumKe / group.size()) * invMax2;
+                if (uni(reactionRng_) < reaction_probability(r, ke)) {
+                    const float invG = 1.0f / static_cast<float>(group.size());
+                    for (int g : group) consumed_[g] = 1;
+                    emit(r.outputs, {centroid.x * invG, centroid.y * invG}, momentum);
+                    ++stats_.reactions;
+                }
+            }
+        }
+    }
+
+    // --- apply: compact out consumed particles, then append products -------
+    bool anyConsumed = false;
+    for (std::uint8_t c : consumed_) if (c) { anyConsumed = true; break; }
+    if (anyConsumed) {
+        int w = 0;
+        for (int i = 0; i < n; ++i) {
+            if (consumed_[i]) continue;
+            if (w != i) {
+                particles_.posX[w] = particles_.posX[i];
+                particles_.posY[w] = particles_.posY[i];
+                particles_.velX[w] = particles_.velX[i];
+                particles_.velY[w] = particles_.velY[i];
+                particles_.type[w] = particles_.type[i];
+            }
+            ++w;
+        }
+        particles_.posX.resize(w);
+        particles_.posY.resize(w);
+        particles_.velX.resize(w);
+        particles_.velY.resize(w);
+        particles_.type.resize(w);
+    }
+    for (const Spawn& s : spawns) particles_.add(s.pos, s.vel, s.type);
 }
 
 } // namespace ps

@@ -13,7 +13,8 @@ using nlohmann::json;
 
 std::string preset_to_json(const std::string& name, const SimConfig& cfg,
                            const RuleMatrix& rules,
-                           const std::vector<ParticleType>& types) {
+                           const std::vector<ParticleType>& types,
+                           const ReactionSet& reactions) {
     json j;
     j["format"] = "particlesim-preset";
     j["version"] = 1;
@@ -31,6 +32,7 @@ std::string preset_to_json(const std::string& name, const SimConfig& cfg,
         {"minRuleRadius", cfg.minRuleRadius},
         {"maxRuleRadius", cfg.maxRuleRadius},
         {"approximate", cfg.approximate},
+        {"theta", cfg.theta},
     };
 
     json jtypes = json::array();
@@ -54,6 +56,18 @@ std::string preset_to_json(const std::string& name, const SimConfig& cfg,
         jrules.push_back(std::move(row));
     }
     j["rules"] = std::move(jrules);
+
+    // Alchemy recipes.
+    json jreact = json::array();
+    for (const auto& r : reactions.items) {
+        jreact.push_back({{"inputs", r.inputs},
+                          {"outputs", r.outputs},
+                          {"radius", r.radius},
+                          {"chance", r.chance},
+                          {"energyBias", r.energyBias},
+                          {"enabled", r.enabled}});
+    }
+    j["reactions"] = std::move(jreact);
 
     return j.dump(2);  // pretty-printed, 2-space indent
 }
@@ -81,6 +95,7 @@ bool preset_from_json(const std::string& text, const SimConfig& base,
             out.cfg.minRuleRadius = p.value("minRuleRadius", out.cfg.minRuleRadius);
             out.cfg.maxRuleRadius = p.value("maxRuleRadius", out.cfg.maxRuleRadius);
             out.cfg.approximate = p.value("approximate", out.cfg.approximate);
+            out.cfg.theta = p.value("theta", out.cfg.theta);
             if (p.contains("boundary"))
                 parse_boundary(p["boundary"].get<std::string>(), out.cfg.boundary);
         }
@@ -119,6 +134,21 @@ bool preset_from_json(const std::string& text, const SimConfig& base,
                 }
             }
         }
+
+        // Reactions (optional).
+        out.reactions.items.clear();
+        if (j.contains("reactions") && j["reactions"].is_array()) {
+            for (const auto& jr : j["reactions"]) {
+                Reaction r;
+                r.inputs = jr.value("inputs", std::vector<int>{});
+                r.outputs = jr.value("outputs", std::vector<int>{});
+                r.radius = jr.value("radius", 25.0f);
+                r.chance = jr.value("chance", 0.5f);
+                r.energyBias = jr.value("energyBias", 0.0f);
+                r.enabled = jr.value("enabled", true);
+                out.reactions.items.push_back(std::move(r));
+            }
+        }
         return true;
     } catch (const std::exception& e) {
         if (err) *err = e.what();
@@ -128,10 +158,11 @@ bool preset_from_json(const std::string& text, const SimConfig& base,
 
 bool save_preset_file(const std::string& path, const std::string& name,
                       const SimConfig& cfg, const RuleMatrix& rules,
-                      const std::vector<ParticleType>& types) {
+                      const std::vector<ParticleType>& types,
+                      const ReactionSet& reactions) {
     std::ofstream os(path, std::ios::binary);
     if (!os) return false;
-    os << preset_to_json(name, cfg, rules, types);
+    os << preset_to_json(name, cfg, rules, types, reactions);
     return static_cast<bool>(os);
 }
 

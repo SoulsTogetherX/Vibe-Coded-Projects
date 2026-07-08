@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "app_gui/Camera.hpp"
 #include "core/Simulation.hpp"
 
 namespace ps {
@@ -19,7 +20,12 @@ struct UiState {
     float sizeScale = 1.6f;     // particle draw-size multiplier
     bool showDebug = true;
 
+    Camera camera;              // pan/zoom view
+    bool resetView = false;     // set by the GUI button; consumed by the app
+    float uiScale = 1.0f;       // ImGui interface scale (Ctrl+scroll / slider)
+
     int presetIndex = 0;
+    int reactionPresetIndex = 1;  // default "Fusion"
     std::string cfgPath = "particlesim.cfg";
     std::string presetName = "My Preset";     // name written into exported JSON
     std::string presetPath = "mypreset.json"; // custom-preset file path

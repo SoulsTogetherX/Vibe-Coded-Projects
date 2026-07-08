@@ -39,6 +39,10 @@ int main(int argc, char** argv) {
     const int frames = arg_int(argc, argv, "--frames", 300);
     const char* preset = arg_str(argc, argv, "--preset", "random");
     cfg.approximate = arg_int(argc, argv, "--approx", 0) != 0;
+    {
+        const char* th = arg_str(argc, argv, "--theta", "");
+        if (th[0]) cfg.theta = static_cast<float>(std::atof(th));
+    }
 
     ps::Simulation sim(cfg);
 

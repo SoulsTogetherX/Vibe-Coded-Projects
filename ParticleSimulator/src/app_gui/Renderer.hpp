@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "app_gui/Camera.hpp"
 #include "core/ParticleSystem.hpp"
 #include "core/ParticleType.hpp"
 #include "core/Vec2.hpp"
@@ -28,11 +29,11 @@ public:
     void clear(float r, float g, float b);
 
     // Uploads particle positions/colours and issues the instanced draw.
-    // `world` is the simulation extent (for the world->NDC transform);
-    // `sizeScale` multiplies each type's draw radius.
+    // `world` is the simulation extent, `cam` the view, `sizeScale` multiplies
+    // each type's draw radius.
     void draw_particles(const ParticleSystem& ps,
                         const std::vector<ParticleType>& types,
-                        Vec2 world, float sizeScale);
+                        const Camera& cam, Vec2 world, float sizeScale);
 
     const std::string& last_error() const { return error_; }
 
@@ -43,8 +44,11 @@ private:
     unsigned int vao_ = 0;
     unsigned int quadVBO_ = 0;
     unsigned int instVBO_ = 0;
-    int uWorld_ = -1;
+    int uScale_ = -1;
+    int uOffset_ = -1;
     int uSizeScale_ = -1;
+    int fbWidth_ = 1;
+    int fbHeight_ = 1;
 
     std::size_t instCapacityBytes_ = 0;
     std::vector<float> instance_;  // interleaved: x,y,r,g,b,size
